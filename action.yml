@@ -1,0 +1,196 @@
+name: "KilnVM PR Browser Sandbox"
+description: "Validate kiln.yaml and post an interactive Try-in-Browser sandbox link and badge on pull requests with zero API keys."
+author: "KilnVM"
+branding:
+  icon: "terminal"
+  color: "orange"
+inputs:
+  lab-slug:
+    description: "Optional published KilnVM lab slug (defaults to zero-config kilnvm.dev/gh/<owner>/<repo>)"
+    required: false
+    default: ""
+  kiln-yaml:
+    description: "Optional path to a kiln.yaml lab manifest to validate locally in CI"
+    required: false
+    default: ""
+  comment-on-pr:
+    description: "Post or update a sticky sandbox link comment on pull requests (true/false)"
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post the sticky PR comment when comment-on-pr is true"
+    required: false
+    default: ${{ github.token }}
+  base-url:
+    description: "KilnVM public web origin"
+    required: false
+    default: "https://kilnvm.dev"
+outputs:
+  lab-url:
+    description: "Interactive KilnVM browser sandbox URL for this PR or repository"
+    value: ${{ steps.sandbox.outputs.lab-url }}
+  badge-markdown:
+    description: "Embeddable Markdown badge linking to the interactive sandbox"
+    value: ${{ steps.sandbox.outputs.badge-markdown }}
+runs:
+  using: "composite"
+  steps:
+    - name: Validate kiln.yaml and publish PR sandbox link
+      id: sandbox
+      shell: bash
+      env:
+        INPUT_LAB_SLUG: ${{ inputs.lab-slug }}
+        INPUT_KILN_YAML: ${{ inputs.kiln-yaml }}
+        INPUT_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import re
+        import sys
+        import urllib.error
+        import urllib.request
+        from pathlib import Path
+
+        raw_slug = os.environ.get("INPUT_LAB_SLUG", "").strip().strip("/")
+        kiln_yaml_path = os.environ.get("INPUT_KILN_YAML", "").strip()
+        comment_on_pr = os.environ.get("INPUT_COMMENT_ON_PR", "true").strip().lower() == "true"
+        gh_token = os.environ.get("INPUT_GITHUB_TOKEN", "").strip()
+        base_url = os.environ.get("INPUT_BASE_URL", "https://kilnvm.dev").strip().rstrip("/")
+
+        repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+        event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+        github_output = os.environ.get("GITHUB_OUTPUT", "").strip()
+        step_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+
+        yaml_slug = ""
+        if kiln_yaml_path:
+            yf = Path(kiln_yaml_path)
+            if not yf.is_file():
+                print(f"::error::kiln-yaml file not found: {kiln_yaml_path}", file=sys.stderr)
+                sys.exit(1)
+            raw_text = yf.read_text(encoding="utf-8")
+            if not raw_text.strip():
+                print(f"::error::kiln-yaml file is empty: {kiln_yaml_path}", file=sys.stderr)
+                sys.exit(1)
+
+            try:
+                import yaml  # type: ignore
+
+                parsed = yaml.safe_load(raw_text)
+                if not isinstance(parsed, dict):
+                    print("::error::kiln-yaml root must be a YAML mapping.", file=sys.stderr)
+                    sys.exit(1)
+                yaml_slug = str(parsed.get("slug") or "").strip().strip("/")
+                steps_val = parsed.get("steps")
+                if not isinstance(steps_val, list) or not steps_val:
+                    print("::warning::kiln-yaml should define a non-empty 'steps' list.")
+            except ImportError:
+                if not re.search(r"(?m)^\s*steps\s*:", raw_text):
+                    print("::warning::kiln-yaml has no top-level 'steps:' key.")
+                m = re.search(r"(?m)^\s*slug\s*:\s*[\"']?([A-Za-z0-9._-]+)[\"']?", raw_text)
+                if m:
+                    yaml_slug = m.group(1).strip()
+
+            print(f"Validated {kiln_yaml_path} cleanly.")
+
+        effective_slug = raw_slug or yaml_slug
+        if effective_slug:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", effective_slug):
+                print(f"::error::Invalid lab-slug: {effective_slug}", file=sys.stderr)
+                sys.exit(1)
+            lab_url = f"{base_url}/lab/{effective_slug}"
+            badge_url = f"{base_url}/badge/{effective_slug}.svg"
+            label = effective_slug
+        else:
+            if not repo:
+                print("::error::Either lab-slug or GITHUB_REPOSITORY is required.", file=sys.stderr)
+                sys.exit(1)
+            lab_url = f"{base_url}/gh/{repo}"
+            badge_url = f"{base_url}/badge/gh/{repo}.svg"
+            label = repo
+
+        badge_markdown = f"[![Try {label} in Browser]({badge_url})]({lab_url})"
+
+        if github_output:
+            with open(github_output, "a", encoding="utf-8") as fh:
+                fh.write(f"lab-url={lab_url}\n")
+                fh.write(f"badge-markdown={badge_markdown}\n")
+
+        marker = "<!-- kilnvm-pr-sandbox -->"
+        comment_body = "\n".join(
+            [
+                marker,
+                f"### Interactive Browser Sandbox ({label})",
+                "",
+                badge_markdown,
+                "",
+                f"Launch `{label}` in an isolated browser Linux microVM (zero local install): **{lab_url}**",
+                "",
+                f"Embed this badge in your README:",
+                "```markdown",
+                badge_markdown,
+                "```",
+            ]
+        )
+
+        if step_summary:
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(comment_body + "\n")
+
+        pr_number = None
+        if event_path and Path(event_path).is_file():
+            try:
+                ev = json.loads(Path(event_path).read_text(encoding="utf-8"))
+                pr = ev.get("pull_request")
+                if isinstance(pr, dict) and pr.get("number"):
+                    pr_number = int(pr["number"])
+            except Exception:
+                pr_number = None
+
+        if comment_on_pr and pr_number and repo and gh_token and "pull_request" in event_name:
+            api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+            hdrs = {
+                "Authorization": f"Bearer {gh_token}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "kilnvm-pr-sandbox-action/1.0",
+            }
+            comments_url = f"{api_base}/repos/{repo}/issues/{pr_number}/comments?per_page=100"
+            existing_id = None
+            try:
+                req_get = urllib.request.Request(comments_url, headers=hdrs)
+                with urllib.request.urlopen(req_get, timeout=20) as resp:
+                    comments = json.loads(resp.read())
+                for c in comments:
+                    if isinstance(c, dict) and marker in str(c.get("body") or ""):
+                        existing_id = c.get("id")
+                        break
+                payload = json.dumps({"body": comment_body}).encode("utf-8")
+                if existing_id:
+                    req_upd = urllib.request.Request(
+                        f"{api_base}/repos/{repo}/issues/comments/{existing_id}",
+                        data=payload,
+                        headers=hdrs,
+                        method="PATCH",
+                    )
+                    urllib.request.urlopen(req_upd, timeout=20).read()
+                    print(f"Updated sticky KilnVM PR comment #{existing_id}.")
+                else:
+                    req_new = urllib.request.Request(
+                        f"{api_base}/repos/{repo}/issues/{pr_number}/comments",
+                        data=payload,
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    urllib.request.urlopen(req_new, timeout=20).read()
+                    print(f"Created KilnVM PR comment on #{pr_number}.")
+            except urllib.error.HTTPError as err:
+                err_txt = err.read().decode("utf-8", errors="ignore")[:200]
+                print(f"::warning::Could not post PR comment (HTTP {err.code}: {err_txt}).")
+        else:
+            print(f"Sandbox URL: {lab_url}")
+        PY
