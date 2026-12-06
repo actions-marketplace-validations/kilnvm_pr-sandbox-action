@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate action.yml structure and Python script syntax
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, tempfile, textwrap
+          txt = open("action.yml", encoding="utf-8").read()
+          assert 'using: "composite"' in txt
+          assert "base-url:" in txt
+          start = txt.index("python3 - <<'PY'\n") + len("python3 - <<'PY'\n")
+          end = txt.rindex("\n        PY")
+          script = textwrap.dedent(txt[start:end])
+          compile(script, "action.yml", "exec")
+          with tempfile.TemporaryDirectory() as td:
+              out_file = os.path.join(td, "gh_out.txt")
+              ky_file = os.path.join(td, "kiln.yaml")
+              open(ky_file, "w").write("slug: demo-cli\nsteps:\n  - name: Check\n    cmd: echo hi\n")
+              env = os.environ.copy()
+              env.update({
+                  "INPUT_LAB_SLUG": "",
+                  "INPUT_KILN_YAML": ky_file,
+                  "INPUT_COMMENT_ON_PR": "false",
+                  "INPUT_GITHUB_TOKEN": "",
+                  "INPUT_BASE_URL": "https://kilnvm.dev/",
+                  "GITHUB_REPOSITORY": "kilnvm/pr-sandbox-action",
+                  "GITHUB_EVENT_NAME": "push",
+                  "GITHUB_OUTPUT": out_file,
+              })
+              subprocess.run(["python3", "-c", script], env=env, check=True)
+              out_txt = open(out_file).read()
+              assert "lab-url=https://kilnvm.dev/lab/demo-cli" in out_txt, out_txt
+              # Also test repo-fallback mode without PyYAML
+              out_file2 = os.path.join(td, "gh_out2.txt")
+              env["INPUT_KILN_YAML"] = ""
+              env["GITHUB_OUTPUT"] = out_file2
+              subprocess.run(["python3", "-S", "-c", script], env=env, check=True)
+              out_txt2 = open(out_file2).read()
+              assert "lab-url=https://kilnvm.dev/gh/kilnvm/pr-sandbox-action" in out_txt2, out_txt2
+          print("pr-sandbox-action smoke tests passed")
+          PY

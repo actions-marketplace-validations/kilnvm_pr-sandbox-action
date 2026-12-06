@@ -1,6 +1,6 @@
 # KilnVM PR Browser Sandbox Action
 
-Zero-config GitHub Action (`kilnvm/pr-sandbox-action@v1`) that validates an optional `kiln.yaml` manifest and posts a sticky **"Try in Browser"** sandbox link + live SVG badge on every pull request—requiring **no API keys or paid secrets**.
+Zero-config GitHub Action (`kilnvm/pr-sandbox-action@v1`) that validates an optional `kiln.yaml` manifest and posts a sticky **"Try in Browser"** sandbox link + live SVG badge on every pull request - requiring **no API keys or paid secrets**.
 
 ## Quickstart (Zero Config)
 
@@ -34,6 +34,7 @@ On every PR, contributors get a sticky comment linking straight to `https://kiln
 | `kiln-yaml` | `""` | Validate a local `kiln.yaml` manifest in CI and derive `slug` automatically |
 | `comment-on-pr` | `"true"` | Post or update a sticky PR comment (`pull_request` events) |
 | `github-token` | `${{ github.token }}` | Token used for PR comments |
+| `base-url` | `"https://kilnvm.dev"` | KilnVM public web origin used when building sandbox and badge URLs |
 
 ## Outputs
 
